@@ -1,48 +1,97 @@
-import streamlit as st  # Interface web
-from PIL import Image   # Ouverture des images
-from PIL.ExifTags import TAGS, GPSTAGS  # Lecture EXIF
+import streamlit as st
+from PIL import Image # Pour les images
+import piexif  # Pour lire/écrire métadonnées EXIF
 
-st.title("TP 4 – Outils informatique collaboratifs (1)")
+# Fonction pour convertir un nombre décimal en format pour EXIF GPS
+def deg_to_dms_rational(deg_float):
+    deg_float = abs(deg_float)              # Prendre la valeur absolue
+    deg = int(deg_float)                    # Partie entière degrés
+    min_float = (deg_float - deg) * 60      # Décimale convertie en minutes
+    minutes = int(min_float)                 # Minutes entières
+    sec_float = (min_float - minutes) * 60  # Décimale convertie en secondes
+    seconds = int(round(sec_float * 100))   # Multiplier par 100
 
-# UPLOAD DE L’IMAGE
-uploaded_file = st.file_uploader("Insérez une photographie", type=["jpg", "jpeg", "png"])
+    # Retourne la liste de tuples (numérateur, dénominateur) utilisée par piexif
+    return [(deg, 1), (minutes, 1), (seconds, 100)]
+
+st.title("TP 4 – Outils informatiques collaboratifs")
+
+# Upload de l'image par l'utilisateur
+uploaded_file = st.file_uploader(
+    "Insérez une photographie",
+    type=["jpg", "jpeg", "png"],
+    key="unique_file_uploader"
+)
 
 if uploaded_file is not None:
+    # Ouvre l'image avec Pillow pour l'afficher
     image = Image.open(uploaded_file)
-
-    # Affichage de l'image
     st.image(image, caption="Image chargée", width="stretch")
 
-    # 2) FORMULAIRE
-    with st.form("exif_form"):
-        photo_name = st.text_input("Nom de la photo", uploaded_file.name)
-        description = st.text_area("Description de la photo")
-        submit_button = st.form_submit_button("Valider")
+    # Charge les métadonnées EXIF via piexif
+    # Si pas d'EXIF, un dictionnaire vide est renvoyé
+    exif_data = piexif.load(image.info.get("exif", b""))
 
-        if submit_button:
-            st.success("Informations enregistrées !")
-            st.write("**Nom :**", photo_name)
-            st.write("**Description :**", description)
-
-    # 3) LECTURE DES METADONNÉES EXIF
-    st.subheader("Métadonnées EXIF repérées")
-
-    exif_data = image.getexif()  # Métadonnées
-
-    if exif_data:
-        exif_dict = {}
-
-        # On convertit chaque ID EXIF en nom que l'on peut lire
-        for tag_id, value in exif_data.items():
-            tag = TAGS.get(tag_id, tag_id)  # ID = nom EXIF lisible
-            exif_dict[tag] = value
-
-        if len(exif_dict) > 0:
-            # Affichage
-            for key, val in exif_dict.items():
-                st.write(f"**{key} :** {val}")
+    st.subheader("Métadonnées EXIF détectées")
+    # Parcours toutes les sections EXIF (0th, Exif, GPS, etc.)
+    for ifd_name, ifd_dict in exif_data.items():
+        # Vérifie que la section n'est pas vide ou None
+        if ifd_dict:
+            st.write(f"{ifd_name} : {len(ifd_dict)} tags")
         else:
-            st.info("Aucune donnée EXIF n’a été trouvée dans cette image.")
-    else:
-        st.info("Cette image ne contient pas de données EXIF.")
+            st.write(f"{ifd_name} : 0 tags")  # Remplace None par 0 tags
+
+    # Formulaire pour saisir la nouvelle latitude et longitude
+    st.subheader("Modifier les coordonnées GPS")
+    with st.form("gps_form"):
+        lat = st.number_input("Latitude (ex : 48.8566)", format="%.6f")
+        lon = st.number_input("Longitude (ex : 2.3522)", format="%.6f")
+        gps_submit = st.form_submit_button("Modifier GPS")
+
+    if gps_submit:
+        # Prépare les données GPS au format EXIF
+        gps_ifd = {
+            piexif.GPSIFD.GPSLatitudeRef: b'N' if lat >= 0 else b'S',
+            piexif.GPSIFD.GPSLatitude: deg_to_dms_rational(lat),
+            piexif.GPSIFD.GPSLongitudeRef: b'E' if lon >= 0 else b'W',
+            piexif.GPSIFD.GPSLongitude: deg_to_dms_rational(lon),
+        }
+
+        # On remplace ou on crée la section GPS
+        exif_data["GPS"] = gps_ifd
+
+        # Convertit les métadonnées en bytes prêtes à être ajoutées à l'image
+        exif_bytes = piexif.dump(exif_data)
+
+        # Sauvegarde la nouvelle image avec les EXIF modifiés
+        new_image_path = "image_gps_modifiee.jpg"
+        image.save(new_image_path, "jpeg", exif=exif_bytes)
+
+        st.success("✔ GPS EXIF modifiés avec succès !")
+
+        # Recharge la nouvelle image pour vérification des données GPS
+        new_image = Image.open(new_image_path)
+        new_exif = piexif.load(new_image.info.get("exif", b""))
+
+        # Affiche les coordonnées GPS modifiées si elles existent
+        if new_exif and new_exif.get("GPS"):
+            gps_data = new_exif["GPS"]
+            lat_ref = gps_data.get(piexif.GPSIFD.GPSLatitudeRef, b'').decode()
+            lon_ref = gps_data.get(piexif.GPSIFD.GPSLongitudeRef, b'').decode()
+            lat_val = gps_data.get(piexif.GPSIFD.GPSLatitude)
+            lon_val = gps_data.get(piexif.GPSIFD.GPSLongitude)
+            st.write("Coordonnées GPS dans l'image modifiée :")
+            st.write(f"Latitude : {lat_val} {lat_ref}")
+            st.write(f"Longitude : {lon_val} {lon_ref}")
+        else:
+            st.info("Les données GPS ne sont pas présentes dans l'image modifiée.")
+
+        # Bouton pour télécharger l'image modifiée
+        with open(new_image_path, "rb") as file_bytes:
+            st.download_button(
+                label="Télécharger l'image modifiée",
+                data=file_bytes,
+                file_name="image_gps_modifiee.jpg",
+                mime="image/jpeg"
+            )
 
